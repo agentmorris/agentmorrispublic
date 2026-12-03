@@ -11,7 +11,7 @@ This skill turns a user's list of camera-trap category labels (the tags they act
 
 ## Inputs you need (ask if missing)
 
-- **Input file**: a path to the user's label list. Usually a one-label-per-line `.txt`/`.csv` with no header (e.g. `Baboon_chacma`, `Buffalo_cape`), sometimes a CSV with a header. Read it as-is; the user's tokens become the `original_common` column verbatim.
+- **Input file**: a path to the user's label list. Usually a one-label-per-line `.txt`/`.csv` with no header (e.g. `Baboon_chacma`, `Buffalo_cape`), sometimes a CSV with a header. Read it as-is; the user's tokens become the `output_name` column verbatim.
 - **Output file**: the path to write the mapping CSV. If the user has a `taxonomy-lists/` folder, that is the usual home; mirror existing filenames (e.g. `<project>_speciesnet.csv`).
 - **Country / state / region**: ask for this if the user doesn't provide it — it resolves many ambiguities (a "lion" tag means *mountain lion* in Idaho but *Panthera leo* in Tanzania; a "robin" means different birds in North America vs Europe). If the user truly has no region, ask whether the mapping is meant to be global or region-specific.
 - **Scope** (ask if unclear): by default, assuming this mapping is for a **specific study area / reserve** (treat the list as the full set of taxa present — fold predictions of unlisted species into the nearest listed taxon); only if the user expressly indicates that the list is non-exhaustive should you treat this mapping as applying to **a whole country/region** (unlisted species may genuinely occur; be more conservative about absorbing them)? Specific-study-area is the common case and licenses more aggressive mapping.
@@ -28,22 +28,22 @@ It is ~350KB (~3000 lines) and fits in memory. Each line is `guid;class;order;fa
 
 ## Output format
 
-Write a CSV with this header: `latin,common,original_latin,original_common,notes`.
+Write a CSV with this header: `input_latin,input_common,output_name,output_alt_name,notes`. Only `input_latin` and `output_name` are read by `restrict_to_taxa_list()`; the other columns are for the human reviewer.
 
-- **latin** (required, but may be blank): the SpeciesNet taxon this label maps to, written as the *most-specific token* of the matched row — a species is `genus species` (e.g. `panthera pardus`), a genus is just `genus` (e.g. `panthera`), a family is `family` (e.g. `felidae`), an order is `order` (e.g. `carnivora`), a class is `class` (e.g. `mammalia`). Every non-empty value MUST be a real SpeciesNet category (validate at the end — see below). Leave blank when there is no good mapping.
-- **common**: the SpeciesNet common name corresponding to the represented taxon — use the *species'* common name when a higher-rank `latin` stands in for a single species (e.g. `latin=aepyceros, common=impala`), and the group/common name when the mapping is a genuine group or catch-all (e.g. `latin=chiroptera, common=bat`). This column is largely cosmetic: `restrict_to_taxa_list()` is essentially always called with `use_original_common_names_if_available=True`, so `original_common` overrides it for display.
-- **original_latin**: optional bookkeeping (the Latin name the *user* uses). Usually left blank.
-- **original_common**: the user's own token, verbatim. Populate this for every row that comes from the input list. This is the label the user will actually see in output.
+- **input_latin** (required, but may be blank): the SpeciesNet taxon this label maps to, written as the *most-specific token* of the matched row — a species is `genus species` (e.g. `panthera pardus`), a genus is just `genus` (e.g. `panthera`), a family is `family` (e.g. `felidae`), an order is `order` (e.g. `carnivora`), a class is `class` (e.g. `mammalia`). Every non-empty value MUST be a real SpeciesNet category (validate at the end — see below). Leave blank when there is no good mapping.
+- **input_common**: the SpeciesNet common name corresponding to the represented taxon — use the *species'* common name when a higher-rank `input_latin` stands in for a single species (e.g. `input_latin=aepyceros, input_common=impala`), and the group/common name when the mapping is a genuine group or catch-all (e.g. `input_latin=chiroptera, input_common=bat`). This column is purely for the human reviewer; `restrict_to_taxa_list()` ignores it.
+- **output_alt_name**: optional bookkeeping, e.g. the Latin name the *user* uses for this label. `restrict_to_taxa_list()` ignores it. Usually left blank.
+- **output_name** (required): the user's own token, verbatim. Populate this for every row that comes from the input list. This is the label the user will actually see in output (`restrict_to_taxa_list()` lowercases it). It doesn't have to be a common name; it's just whatever string the user wants as the output label. `restrict_to_taxa_list()` raises an error if any row has a non-empty `input_latin` and an empty `output_name`.
 - **notes**: free-text for the human reviewer. `restrict_to_taxa_list()` ignores it. Use it to flag surprises, judgment calls, and taxa you couldn't map.
 
-CSV quoting: wrap any field that contains a comma (most `notes` do) in double quotes, doubling internal quotes. Apostrophes don't need quoting. Latin tokens contain spaces but never commas. Preserve the input order of labels so the user can cross-check against their list. A bundled real example for South Africa lives next to this skill at `ppp-botha_speciesnet.csv` — consult it for the exact format and for how each tricky case below was handled.
+CSV quoting: wrap any field that contains a comma (most `notes` do) in double quotes, doubling internal quotes. Apostrophes don't need quoting. Latin tokens contain spaces but never commas. Preserve the input order of labels so the user can cross-check against their list. A bundled real example for South Africa lives next to this skill at `ppp-speciesnet.csv` — consult it for the exact format and for how each tricky case below was handled.
 
 ## The core principle: map at the highest level that creates no ambiguity
 
-You cannot decide rows one at a time. The level you map each label to depends on what *else* is in the list. The rule: for each label, climb the taxonomic tree to the **highest ancestor whose subtree contains no other label's target taxon**, then use that ancestor as `latin`. Concretely:
+You cannot decide rows one at a time. The level you map each label to depends on what *else* is in the list. The rule: for each label, climb the taxonomic tree to the **highest ancestor whose subtree contains no other label's target taxon**, then use that ancestor as `input_latin`. Concretely:
 
 1. First, determine the true biological identity and the corresponding SpeciesNet taxon for *every* label (the "target taxon"). Use domain knowledge, grep the taxonomy for common/Latin names, and web-search to reconcile nomenclature when the user's name doesn't match SpeciesNet's (this is common; it's easier when common names are available).
-2. Then, for each label, walk up from its target taxon and stop just before reaching a taxon that is also an ancestor of a *different* label's target. That stopping point is the `latin` value.
+2. Then, for each label, walk up from its target taxon and stop just before reaching a taxon that is also an ancestor of a *different* label's target. That stopping point is the `input_latin` value.
 
 Worked consequences (all from the taxonomy, not memory):
 
@@ -63,21 +63,21 @@ Default to **aggressive** mapping for a specific study area: climb to the highes
 
 ## Special cases
 
-- **Non-taxonomic entities** — `Human`, `Vehicle`, `Blank` (also `empty`, `unknown`, `fire`, `car or truck`, etc.): include the row but leave `latin` (and `common`) **blank**. Do not map Human to `homo sapiens`; treat it as a non-taxonomic category.
+- **Non-taxonomic entities** — `Human`, `Vehicle`, `Blank` (also `empty`, `unknown`, `fire`, `car or truck`, etc.): include the row (with `output_name` populated) but leave `input_latin` (and `input_common`) **blank**. Do not map Human to `homo sapiens`; treat it as a non-taxonomic category.
 - **Sex/age variants** — `lion`, `lion_male`, `lion_female`, `lion_cub` all map identically, as if the user had just written the species. Same for tracks/scat-style qualifiers — map to the species.
-- **Species absent from SpeciesNet but with a parent that exists** — map to the nearest available parent and note it. E.g. a Mexican long-nosed armadillo (not in the taxonomy) with no other armadillos in the list -> `latin=dasypodidae`, `original_common=Mexican long-nosed armadillo`. Or Kirtland's warbler (absent) under "unknown perching bird" -> `passeriformes`. Put the user's name in `original_common`.
-- **Species absent from SpeciesNet with no usable parent** — if the genus is absent *and* the family already contains other listed labels (so you can't climb without ambiguity), leave `latin` blank and explain in `notes` (e.g. Selous' mongoose, *Paracynictis selousi*: genus not in the taxonomy and Herpestidae has other listed mongooses).
-- **Tokens with no mapping at all** — still emit the row with a blank `latin`.
+- **Species absent from SpeciesNet but with a parent that exists** — map to the nearest available parent and note it. E.g. a Mexican long-nosed armadillo (not in the taxonomy) with no other armadillos in the list -> `input_latin=dasypodidae`, `output_name=Mexican long-nosed armadillo`. Or Kirtland's warbler (absent) under "unknown perching bird" -> `passeriformes`. Put the user's name in `output_name`.
+- **Species absent from SpeciesNet with no usable parent** — if the genus is absent *and* the family already contains other listed labels (so you can't climb without ambiguity), leave `input_latin` blank and explain in `notes` (e.g. Selous' mongoose, *Paracynictis selousi*: genus not in the taxonomy and Herpestidae has other listed mongooses).
+- **Tokens with no mapping at all** — still emit the row with a blank `input_latin`.
 - **Multiple rows mapping to the same output name** — this is allowed and sometimes the right move, for two reasons: (a) to **exclude** part of a parent genus. Example: a list with `Zebra` and `Domestic_donkey` but no horse — rather than mapping genus `equus` -> Zebra (which would fold in *domestic horse*, which looks nothing like a zebra), list the zebra species explicitly: `equus quagga` -> Zebra and `equus zebra` -> Zebra, leaving horse to fall through. (b) to capture a **non-taxonomic but visually coherent concept** that spans several taxa. Example: "bird of prey" is a clear visual class but not one taxon, so emit several rows mapping to the same output name (e.g. `accipitridae`, `falconidae`, `strigiformes`, `sagittariidae`, ... -> "bird of prey").
 - **Nomenclature mismatches** — users often paste Latin names that don't match SpeciesNet's taxonomy (synonyms, recent splits/lumps, genus reassignments like *Galerella* vs *Herpestes*, *Lupulella* vs *Canis*). Web-search to reconcile, and prefer the name that exists as a SpeciesNet category.
 
 ## When unsure
 
-The user always reviews the output and can fill in a few cases by hand, so **bias toward caution**: when a mapping is genuinely ambiguous, leave `latin` blank and add a `notes` line rather than guessing. If you are ~98% confident, populate `latin` and leave a `notes` line explaining the call. It is much better to under-commit with a note than to silently guess wrong.
+The user always reviews the output and can fill in a few cases by hand, so **bias toward caution**: when a mapping is genuinely ambiguous, leave `input_latin` blank and add a `notes` line rather than guessing. If you are ~98% confident, populate `input_latin` and leave a `notes` line explaining the call. It is much better to under-commit with a note than to silently guess wrong.
 
 ## Validate before finishing
 
-After writing the file, programmatically confirm every non-empty `latin` is a real SpeciesNet category — this is exactly the check `restrict_to_taxa_list()` performs, and it catches typos and stale names. Run:
+After writing the file, programmatically confirm every non-empty `input_latin` is a real SpeciesNet category, and that every row with a non-empty `input_latin` has a non-empty `output_name` — this is exactly the check `restrict_to_taxa_list()` performs, and it catches typos and stale names. Run:
 
 ```python
 import csv
@@ -96,14 +96,20 @@ with open(tax_path, encoding="utf-8") as f:
         elif cls:     valid.add(cls)
 
 with open("OUTPUT.csv", encoding="utf-8") as f:
-    bad = [(r["original_common"], r["latin"]) for r in csv.DictReader(f)
-           if r["latin"].strip() and r["latin"].strip() not in valid]
-print("invalid latin values:", len(bad))
-for oc, lat in bad:
-    print("  BAD:", repr(lat), "<-", oc)
+    rows = list(csv.DictReader(f))
+bad = [(r["output_name"], r["input_latin"]) for r in rows
+       if r["input_latin"].strip() and r["input_latin"].strip() not in valid]
+missing_output = [r["input_latin"] for r in rows
+                  if r["input_latin"].strip() and not r["output_name"].strip()]
+print("invalid input_latin values:", len(bad))
+for name, lat in bad:
+    print("  BAD:", repr(lat), "<-", name)
+print("rows with input_latin but no output_name:", len(missing_output))
+for lat in missing_output:
+    print("  MISSING OUTPUT NAME:", repr(lat))
 ```
 
-Fix any reported rows (usually a nomenclature mismatch — search the taxonomy/web for the correct token) until the count is zero.
+Fix any reported rows (usually a nomenclature mismatch — search the taxonomy/web for the correct token) until both counts are zero.
 
 ## End-to-end procedure
 
@@ -111,8 +117,8 @@ Fix any reported rows (usually a nomenclature mismatch — search the taxonomy/w
 2. Locate / download `taxonomy_release.txt`.
 3. Read the user's label list verbatim.
 4. For each label, identify the species/concept and its SpeciesNet target taxon (grep the taxonomy; web-search to reconcile names; apply the region to disambiguate).
-5. Across the whole list, compute the highest-unambiguous-level `latin` for each label; handle catch-alls, non-taxonomic entities, sex/age variants, absent-species, and multi-row cases per the rules above.
+5. Across the whole list, compute the highest-unambiguous-level `input_latin` for each label; handle catch-alls, non-taxonomic entities, sex/age variants, absent-species, and multi-row cases per the rules above.
 6. Double-check each mapping to make sure there isn't an opportunity for a higher-level mapping, in particular check that you didn't map species when you could have unambiguously mapped a genus.
-7. Write the CSV (`latin,common,original_latin,original_common,notes`), preserving input order, quoting fields with commas, adding `notes` for surprises and judgment calls.
-8. Run the validation script; fix until zero invalid `latin` values.
+7. Write the CSV (`input_latin,input_common,output_name,output_alt_name,notes`), preserving input order, quoting fields with commas, adding `notes` for surprises and judgment calls.
+8. Run the validation script; fix until there are zero invalid `input_latin` values and zero rows missing an `output_name`.
 9. Tell the user what you wrote, and call out the rows you flagged in `notes` (surprising folds, unmapped taxa) so they know what to review.
